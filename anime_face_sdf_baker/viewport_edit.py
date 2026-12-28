@@ -59,19 +59,6 @@ def _format_slots_summary(obj, polys):
     from .bake_ops import _format_slots_summary as _fmt
     return _fmt(obj, polys)
 
-_modal_state = {
-    "active": False,
-    "hover_part": None,
-    "hover_vidx": -1,
-    "drag_part": None,
-    "drag_vidx": -1,
-    "drag_side": 1,
-    "start_mouse": (0.0, 0.0),
-    "start_tweaks": {},
-    "undo_stack": [],
-    "redo_stack": [],
-}
-
 
 def _tag_all_view3d_redraw():
     try:
@@ -307,7 +294,8 @@ def rebuild_sdf_preview_cache(context, force_face=False):
     if need_extract:
         try:
             obj, polys, _mat = resolve_target_face_mesh_and_polys(context)
-            face, _uvs, _uv_name, _auto_uv = extract_face_data_safe(obj, polys, read_only=True)
+            lock_uv = bool(getattr(scene, "afsb_lock_custom_uv", False))
+            face, _uvs, _uv_name, _auto_uv = extract_face_data_safe(obj, polys, read_only=True, lock_custom_uv=lock_uv)
             depsgraph = context.evaluated_depsgraph_get() if hasattr(context, "evaluated_depsgraph_get") else None
             bvh = _build_face_only_bvh(obj, polys, depsgraph=depsgraph)
             proj0, meta0 = build_sdf_project_auto(face, "_preview", resolution=512, obj=obj, tweaks=None, skip_precheck=True)
@@ -349,11 +337,14 @@ def rebuild_sdf_preview_cache(context, force_face=False):
     v_key = tuple((round(p[0], 4), round(p[1], 4)) for p in v_off)
     tkey = (
         _preview_cache["obj_name"],
+        bool(tw.get("tri_enabled", True)),
+        bool(tw.get("nose_enabled", True)),
+        bool(tw.get("mouth_enabled", True)),
         round(tw["tri_dy"], 5), round(tw["tri_dx"], 5), round(tw["tri_scale"], 4), v_key,
         round(tw["nose_dy"], 5), round(tw["nose_scale"], 4),
         round(tw["mouth_dy"], 5), round(tw["mouth_scale"], 4),
     )
-    if (not force_face) and _preview_cache.get("tweak_key") == tkey and _preview_cache.get("shapes"):
+    if (not force_face) and _preview_cache.get("tweak_key") == tkey and _preview_cache.get("shapes") is not None:
         return True
 
     STYLE_MAP = {
@@ -362,10 +353,18 @@ def rebuild_sdf_preview_cache(context, force_face=False):
         "Under-Lip Shadow":   ("MOUTH", (1.00, 0.25, 0.72, 0.96), (1.00, 0.25, 0.72, 0.18), False, 2.2),
     }
 
+    en_map = {
+        "TRI": bool(tw.get("tri_enabled", True)),
+        "NOSE": bool(tw.get("nose_enabled", True)),
+        "MOUTH": bool(tw.get("mouth_enabled", True)),
+    }
+
     shapes = []
     tri_handles_3d = []  # [{"vidx": i, "side": -1/+1, "pos3d": (x,y,z)}]
     for cname, info in base_contours.items():
         part_id, line_col, fill_col, do_mirror, lw = STYLE_MAP[cname]
+        if not en_map.get(part_id, True):
+            continue
         ax, ay = info["anchor"]
         pts_raw = info["pts"]
         if cname == "Under-Eye Triangle" and base_tri_verts:
@@ -518,30 +517,33 @@ def _draw_sdf_hud_2d():
     elif _modal_state["vertex_mode"]:
         vnames = [tr("Outer Top", "外上角"), tr("Inner Top", "内上角"), tr("Bottom Tip", "下尖角")]
         vi = _modal_state["drag_vidx"] if _modal_state["drag_vidx"] >= 0 else _modal_state["hover_vidx"]
-        detail = tr(f"Vertex: {vnames[vi]}", f"捏形：{vnames[vi]}") if 0 <= vi < 3 else tr("Drag cyan dots · R Rotate · S Scale", "拖青色角点捏形 · R旋转 · S缩放")
+        detail = tr(f"Vertex: {vnames[vi]} · ESC Exit", f"捏形：{vnames[vi]} · ESC退出") if 0 <= vi < 3 else tr("Drag cyan dots · R Rotate · S Scale · ESC Exit", "拖青色角点捏形 · R旋转 · S缩放 · ESC退出")
         badge = tr(f"● Vertex Edit  |  {detail}", f"● 手捏角点  |  {detail}")
         accent = (0.15, 0.92, 1.0, 0.95)
     else:
         cur_p = _modal_state["drag_part"] or _modal_state["hover_part"]
-        detail = part_map.get(cur_p, tr("G Move · R Rotate Tri · S Scale · Tab Vertices", "G移动 · R旋转倒三角 · S缩放 · Tab角点"))
+        detail = part_map.get(cur_p, tr("G Move · R Rotate · S Scale · X Delete · Tab Vertices · ESC Exit", "G移动 · R旋转 · S缩放 · X删除 · Tab角点 · ESC退出"))
         badge = tr(f"● SDF Edit  |  {detail}", f"● SDF 拖调  |  {detail}")
         accent = (0.40, 0.85, 1.0, 0.92)
 
     if _modal_state.get("status_msg"):
         badge += f"  ·  {_modal_state['status_msg']}"
 
-    blf.size(fid, 12)
+    ui_scale = float(getattr(bpy.context.preferences.system, "ui_scale", 1.0) or 1.0)
+    font_px = max(14, int(round(15.0 * ui_scale)))
+    blf.size(fid, font_px)
     tw, _th = blf.dimensions(fid, badge)
-    pad_x = 12.0
+    pad_x = round(16.0 * ui_scale)
     box_w = min(float(region.width) - 36.0, tw + pad_x * 2.0)
-    box_h = 28.0
+    box_h = round(36.0 * ui_scale)
     x0 = 18.0
-    y0 = 16.0
+    y0 = 18.0
     y1 = y0 + box_h
 
     sh = gpu.shader.from_builtin("UNIFORM_COLOR")
     bg_tris = [(x0, y0), (x0 + box_w, y0), (x0 + box_w, y1), (x0, y0), (x0 + box_w, y1), (x0, y1)]
-    bar_tris = [(x0, y0), (x0 + 3.0, y0), (x0 + 3.0, y1), (x0, y0), (x0 + 3.0, y1), (x0, y1)]
+    bar_w = max(3.5, round(4.0 * ui_scale))
+    bar_tris = [(x0, y0), (x0 + bar_w, y0), (x0 + bar_w, y1), (x0, y0), (x0 + bar_w, y1), (x0, y1)]
     gpu.state.blend_set("ALPHA")
     try:
         # Draw crisp 2D circular vertex handles in Vertex Edit mode (Vulkan/OpenGL/Metal safe!)
@@ -603,8 +605,8 @@ def _draw_sdf_hud_2d():
     finally:
         gpu.state.blend_set("NONE")
 
-    blf.color(fid, 0.94, 0.97, 1.0, 0.96)
-    blf.position(fid, x0 + pad_x, y0 + 9.0, 0.0)
+    blf.color(fid, 0.95, 0.98, 1.0, 0.98)
+    blf.position(fid, x0 + pad_x, y0 + max(6.0, (box_h - _th) * 0.5 + 1.0), 0.0)
     blf.draw(fid, badge)
 
 
@@ -747,6 +749,9 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
 
     def _snapshot_tweaks(self, sc):
         return {
+            "tri_enabled": bool(getattr(sc, "afsb_enable_tri", True)),
+            "nose_enabled": bool(getattr(sc, "afsb_enable_nose", True)),
+            "mouth_enabled": bool(getattr(sc, "afsb_enable_mouth", True)),
             "tri_dy": float(sc.afsb_tweak_tri_dy),
             "tri_dx": float(sc.afsb_tweak_tri_dx),
             "tri_scale": float(sc.afsb_tweak_tri_scale),
@@ -758,6 +763,9 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
         }
 
     def _restore_tweaks(self, sc, snap):
+        sc.afsb_enable_tri = bool(snap.get("tri_enabled", True))
+        sc.afsb_enable_nose = bool(snap.get("nose_enabled", True))
+        sc.afsb_enable_mouth = bool(snap.get("mouth_enabled", True))
         sc.afsb_tweak_tri_dy = snap["tri_dy"]
         sc.afsb_tweak_tri_dx = snap["tri_dx"]
         sc.afsb_tweak_tri_scale = snap["tri_scale"]
@@ -786,13 +794,13 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
                 from .translations import tr
                 if _modal_state["vertex_mode"]:
                     ws.status_text_set(tr(
-                        "[SDF Vertex Edit]  LMB/G: Move Vertex  |  R: Rotate Tri  |  S: Scale  |  Tab: Whole/Vertex  |  Alt+R: Reset  |  Ctrl+Z: Undo  |  Left/Right: Sun  |  P: 512px Preview  |  Enter: Bake  |  ESC: Exit",
-                        "[SDF 手捏角点]  左键/G: 捏角  |  R: 旋转倒三角  |  S: 缩放  |  Tab: 整体/角点  |  Alt+R: 重置  |  Ctrl+Z: 撤销  |  ←→: 转太阳光  |  P: 512预览  |  Enter: 烘焙  |  ESC: 退出",
+                        "[SDF Vertex Edit]  LMB/G: Move Vertex  |  R: Rotate Tri  |  S: Scale  |  X: Delete  |  Tab: Whole/Vertex  |  Alt+R: Reset  |  Ctrl+Z: Undo  |  Left/Right: Sun  |  P: 512px Preview  |  Enter: Bake  |  ESC: Exit",
+                        "[SDF 手捏角点]  左键/G: 捏角  |  R: 旋转倒三角  |  S: 缩放  |  X: 删除  |  Tab: 整体/角点  |  Alt+R: 重置  |  Ctrl+Z: 撤销  |  ←→: 转太阳光  |  P: 512预览  |  Enter: 烘焙  |  ESC: 退出",
                     ))
                 else:
                     ws.status_text_set(tr(
-                        "[SDF Viewport Edit]  G/LMB: Move  |  R: Rotate Tri  |  S: Scale  |  Tab: Vertices  |  Alt+R: Reset  |  Ctrl+Z: Undo  |  Left/Right: Sun  |  P: 512px Preview  |  Enter: Bake  |  ESC: Exit",
-                        "[SDF 整体拖调]  G/左键: 移动  |  R: 旋转倒三角  |  S: 缩放  |  Tab: 整体/角点  |  Alt+R: 重置  |  Ctrl+Z: 撤销  |  ←→: 转太阳光  |  P: 512预览  |  Enter: 烘焙  |  ESC: 退出",
+                        "[SDF Viewport Edit]  G/LMB: Move  |  R: Rotate Tri  |  S: Scale  |  X: Delete  |  Tab: Vertices  |  Alt+R: Reset  |  Ctrl+Z: Undo  |  Left/Right: Sun  |  P: 512px Preview  |  Enter: Bake  |  ESC: Exit",
+                        "[SDF 整体拖调]  G/左键: 移动  |  R: 旋转倒三角  |  S: 缩放  |  X: 删除  |  Tab: 整体/角点  |  Alt+R: 重置  |  Ctrl+Z: 撤销  |  ←→: 转太阳光  |  P: 512预览  |  Enter: 烘焙  |  ESC: 退出",
                     ))
         except Exception:
             pass
@@ -887,10 +895,11 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
     def _end_xform(self, context, cancel=False):
         sc = context.scene
         if cancel and getattr(self, "_xform_cancel_snap", None) is not None:
+            from .translations import tr
             self._restore_tweaks(sc, self._xform_cancel_snap)
             if self._undo_stack and self._undo_stack[-1] == self._xform_cancel_snap:
                 self._undo_stack.pop()
-            _modal_state["status_msg"] = "已取消本次变换"
+            _modal_state["status_msg"] = tr("Transform cancelled", "已取消本次变换")
         _modal_state["xform_mode"] = None
         _modal_state["drag_part"] = None
         _modal_state["drag_vidx"] = -1
@@ -953,21 +962,22 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
 
         # Ctrl+Z 多步撤销 / Ctrl+Shift+Z 或 Ctrl+Y 重做（支持撤销拖动、捏角、缩放与 R 键重置！）
         if event.ctrl and event.value == "PRESS" and event.type in ("Z", "Y"):
+            from .translations import tr
             is_redo = (event.type == "Y") or (event.type == "Z" and event.shift)
             if is_redo:
                 if self._redo_stack:
                     self._undo_stack.append(self._snapshot_tweaks(sc))
                     self._restore_tweaks(sc, self._redo_stack.pop())
-                    _modal_state["status_msg"] = f"已重做 (可撤销 {len(self._undo_stack)} 步)"
+                    _modal_state["status_msg"] = tr(f"Redo ({len(self._undo_stack)} undo left)", f"已重做 (可撤销 {len(self._undo_stack)} 步)")
                 else:
-                    _modal_state["status_msg"] = "没有可重做的步骤"
+                    _modal_state["status_msg"] = tr("Nothing to redo", "没有可重做的步骤")
             else:
                 if self._undo_stack:
                     self._redo_stack.append(self._snapshot_tweaks(sc))
                     self._restore_tweaks(sc, self._undo_stack.pop())
-                    _modal_state["status_msg"] = f"已撤销 (剩余 {len(self._undo_stack)} 步)"
+                    _modal_state["status_msg"] = tr(f"Undo ({len(self._undo_stack)} left)", f"已撤销 (剩余 {len(self._undo_stack)} 步)")
                 else:
-                    _modal_state["status_msg"] = "已退回进入编辑时的初始状态"
+                    _modal_state["status_msg"] = tr("At initial state", "已退回进入编辑时的初始状态")
             _tag_all_view3d_redraw()
             return {"RUNNING_MODAL"}
 
@@ -1017,13 +1027,13 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
                     ratio = r_now / max(self._xform_r0, 1.0)
                     dp = _modal_state["drag_part"]
                     if dp == "TRI":
-                        val = float(np.clip(self._drag_init["tri_scale"] * ratio, 60.0, 150.0))
+                        val = float(np.clip(self._drag_init["tri_scale"] * ratio, 20.0, 180.0))
                         sc.afsb_tweak_tri_scale = val
                     elif dp == "NOSE":
-                        val = float(np.clip(self._drag_init["nose_scale"] * ratio, 60.0, 150.0))
+                        val = float(np.clip(self._drag_init["nose_scale"] * ratio, 20.0, 180.0))
                         sc.afsb_tweak_nose_scale = val
                     else:
-                        val = float(np.clip(self._drag_init["mouth_scale"] * ratio, 60.0, 150.0))
+                        val = float(np.clip(self._drag_init["mouth_scale"] * ratio, 20.0, 180.0))
                         sc.afsb_tweak_mouth_scale = val
                     _modal_state["status_msg"] = f"{val:.0f}%"
                     _tag_all_view3d_redraw()
@@ -1038,7 +1048,7 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
                         if _modal_state["vertex_mode"] and _modal_state["drag_vidx"] >= 0:
                             vi = _modal_state["drag_vidx"]
                             v_off = [list(p) for p in self._drag_init["v_off"]]
-                            sc_t = max(0.55, sc.afsb_tweak_tri_scale / 100.0)
+                            sc_t = max(0.20, sc.afsb_tweak_tri_scale / 100.0)
                             v_off[vi][0] = round(float(np.clip(v_off[vi][0] + (dnx * side_sign) / sc_t, -0.14, 0.14)), 4)
                             v_off[vi][1] = round(float(np.clip(v_off[vi][1] + dny / sc_t, -0.14, 0.14)), 4)
                             sc.afsb_tweak_tri_v_json = json.dumps(v_off)
@@ -1063,15 +1073,35 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
 
         # Tab：一键切换「整体贴纸直拖」 <-> 「手捏倒三角角点」
         if event.type == "TAB" and event.value == "PRESS":
+            from .translations import tr
             _modal_state["vertex_mode"] = not _modal_state["vertex_mode"]
             _modal_state["drag_part"] = None
             _modal_state["drag_vidx"] = -1
-            _modal_state["status_msg"] = "已切至手捏角点" if _modal_state["vertex_mode"] else "已切回整体直拖"
+            _modal_state["status_msg"] = tr("Vertex Edit Mode", "已切至手捏角点") if _modal_state["vertex_mode"] else tr("Whole Drag Mode", "已切回整体直拖")
             self._set_status_bar(context, clear=False)
             _tag_all_view3d_redraw()
             return {"RUNNING_MODAL"}
 
-        # Blender 原生快捷键：G=移动, S=缩放, R=旋转倒三角, Alt+R=重置全部！
+        # Blender 原生快捷键：G=移动, S=缩放, R=旋转倒三角, X/Del=删除隐藏五官阴影, Alt+R=重置全部！
+        if event.type in ("X", "DEL") and event.value == "PRESS" and not (event.ctrl or event.alt):
+            from .translations import tr
+            part, _vidx, _side = self._hit_test(context, mx, my)
+            if part is None:
+                part = _modal_state.get("hover_part") or _modal_state.get("last_part")
+            attr_map = {
+                "TRI": ("afsb_enable_tri", tr("Eye Triangle", "眼角倒三角")),
+                "NOSE": ("afsb_enable_nose", tr("Nose Shadow", "水滴鼻影")),
+                "MOUTH": ("afsb_enable_mouth", tr("Lip Shadow", "下唇阴影")),
+            }
+            if part in attr_map and bool(getattr(sc, attr_map[part][0], True)):
+                self._push_undo(sc)
+                setattr(sc, attr_map[part][0], False)
+                _modal_state["hover_part"] = None
+                _modal_state["hover_vidx"] = -1
+                pname = attr_map[part][1]
+                _modal_state["status_msg"] = tr(f"Deleted {pname} (Ctrl+Z Undo)", f"已隐藏 {pname} (Ctrl+Z可撤回)")
+                _tag_all_view3d_redraw()
+            return {"RUNNING_MODAL"}
         if event.type == "G" and event.value == "PRESS" and not (event.ctrl or event.alt):
             self._start_xform(context, "GRAB", mx, my)
             return {"RUNNING_MODAL"}
@@ -1080,9 +1110,10 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
             return {"RUNNING_MODAL"}
         if event.type == "R" and event.value == "PRESS":
             if event.alt:
+                from .translations import tr
                 self._push_undo(sc)
                 bpy.ops.afsb.reset_bake_tweaks(part="ALL")
-                _modal_state["status_msg"] = "已重置为自动预设 (Ctrl+Z可撤回)"
+                _modal_state["status_msg"] = tr("Reset to auto defaults (Ctrl+Z Undo)", "已重置为自动预设 (Ctrl+Z可撤回)")
                 _tag_all_view3d_redraw()
             elif not event.ctrl:
                 self._start_xform(context, "ROTATE", mx, my)
@@ -1090,23 +1121,25 @@ class AFSB_OT_interactive_sdf_edit(bpy.types.Operator):
 
         # P：立刻启动 512px 极速上脸预览（不退出直拖模式！）
         if event.type == "P" and event.value == "PRESS":
+            from .translations import tr
             try:
                 bpy.ops.afsb.quick_preview_bake_sdf()
-                _modal_state["status_msg"] = "512px 预览烘焙中(约5秒)..."
+                _modal_state["status_msg"] = tr("Baking 512px preview (~5s)...", "512px 预览烘焙中(约5秒)...")
             except Exception as e:
-                _modal_state["status_msg"] = f"预览失败:{e}"
+                _modal_state["status_msg"] = tr(f"Preview failed: {e}", f"预览失败:{e}")
             _tag_all_view3d_redraw()
             return {"RUNNING_MODAL"}
 
         # 左右方向键：实时旋转太阳灯检查真实三渲二阴影！
         if event.type in ("LEFT_ARROW", "RIGHT_ARROW") and event.value in ("PRESS", "REPEAT"):
             from . import _scene_sun
+            from .translations import tr
             sun = sc.objects.get(sc.afsb_face_sun) if getattr(sc, "afsb_face_sun", "") else _scene_sun(sc)
             if sun is not None:
                 step = math.radians(-6.0 if event.type == "LEFT_ARROW" else 6.0)
                 sun.rotation_euler.z += step
                 deg = math.degrees(sun.rotation_euler.z) % 360.0
-                _modal_state["status_msg"] = f"太阳光角度 {deg:.0f}°"
+                _modal_state["status_msg"] = tr(f"Sun Angle {deg:.0f}°", f"太阳光角度 {deg:.0f}°")
                 context.view_layer.update()
                 _tag_all_view3d_redraw()
             return {"RUNNING_MODAL"}
@@ -1243,6 +1276,9 @@ def _backup_scene_tweaks(sc):
     if not _has_active_tweaks(tw):
         return False
     snap = {
+        "tri_enabled": bool(getattr(sc, "afsb_enable_tri", True)),
+        "nose_enabled": bool(getattr(sc, "afsb_enable_nose", True)),
+        "mouth_enabled": bool(getattr(sc, "afsb_enable_mouth", True)),
         "tri_dy": float(sc.afsb_tweak_tri_dy),
         "tri_dx": float(sc.afsb_tweak_tri_dx),
         "tri_scale": float(sc.afsb_tweak_tri_scale),
@@ -1280,14 +1316,17 @@ class AFSB_OT_reset_bake_tweaks(bpy.types.Operator):
         _backup_scene_tweaks(sc)
         p = (self.part or "ALL").upper()
         if p in ("ALL", "TRI"):
+            sc.afsb_enable_tri = True
             sc.afsb_tweak_tri_dy = 0.0
             sc.afsb_tweak_tri_dx = 0.0
             sc.afsb_tweak_tri_scale = 100.0
             sc.afsb_tweak_tri_v_json = ""
         if p in ("ALL", "NOSE"):
+            sc.afsb_enable_nose = True
             sc.afsb_tweak_nose_dy = 0.0
             sc.afsb_tweak_nose_scale = 100.0
         if p in ("ALL", "MOUTH"):
+            sc.afsb_enable_mouth = True
             sc.afsb_tweak_mouth_dy = 0.0
             sc.afsb_tweak_mouth_scale = 100.0
         if _preview_cache.get("enabled"):
@@ -1327,6 +1366,9 @@ class AFSB_OT_restore_saved_tweaks(bpy.types.Operator):
         cur_tw = _read_scene_tweaks(sc)
         if _has_active_tweaks(cur_tw):
             _backup_scene_tweaks(sc)
+        sc.afsb_enable_tri = bool(snap.get("tri_enabled", True))
+        sc.afsb_enable_nose = bool(snap.get("nose_enabled", True))
+        sc.afsb_enable_mouth = bool(snap.get("mouth_enabled", True))
         sc.afsb_tweak_tri_dy = float(snap.get("tri_dy", 0.0))
         sc.afsb_tweak_tri_dx = float(snap.get("tri_dx", 0.0))
         sc.afsb_tweak_tri_scale = float(snap.get("tri_scale", 100.0))

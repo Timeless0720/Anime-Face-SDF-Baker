@@ -345,13 +345,13 @@ def edt_2d_jfa(seed_mask, max_step=None):
     h, w = seed_mask.shape
     if not np.any(seed_mask):
         inf_d = np.full((h, w), float(h + w), dtype=np.float32)
-        return inf_d, np.zeros((h, w), dtype=np.int16), np.zeros((h, w), dtype=np.int16)
+        return inf_d, np.zeros((h, w), dtype=np.int32), np.zeros((h, w), dtype=np.int32)
     if np.all(seed_mask):
-        yy, xx = np.indices((h, w), dtype=np.int16)
+        yy, xx = np.indices((h, w), dtype=np.int32)
         return np.zeros((h, w), dtype=np.float32), yy, xx
 
-    yy, xx = np.indices((h, w), dtype=np.int16)
-    SENT = np.int16(-16000)
+    yy, xx = np.indices((h, w), dtype=np.int32)
+    SENT = np.int32(-16000)
     ny = np.where(seed_mask, yy, SENT)
     nx = np.where(seed_mask, xx, SENT)
     best_d2 = np.where(seed_mask, np.int32(0), np.int32(1 << 29))
@@ -375,20 +375,19 @@ def edt_2d_jfa(seed_mask, max_step=None):
             dy, dx = oy * st, ox * st
             if abs(dy) >= h or abs(dx) >= w:
                 continue
-            # 源切片与目标切片
             sy0 = max(0, -dy); sy1 = min(h, h - dy)
             sx0 = max(0, -dx); sx1 = min(w, w - dx)
             ty0 = max(0, dy);  ty1 = min(h, h + dy)
             tx0 = max(0, dx);  tx1 = min(w, w + dx)
 
             cand_y = ny[sy0:sy1, sx0:sx1]
-            cand_x = nx[sy0:sy1, sx0:sx1]
-            valid = cand_y > np.int16(-10000)
+            valid = cand_y > np.int32(-10000)
             if not np.any(valid):
                 continue
+            cand_x = nx[sy0:sy1, sx0:sx1]
 
-            diff_y = yy[ty0:ty1, tx0:tx1].astype(np.int32) - cand_y.astype(np.int32)
-            diff_x = xx[ty0:ty1, tx0:tx1].astype(np.int32) - cand_x.astype(np.int32)
+            diff_y = yy[ty0:ty1, tx0:tx1] - cand_y
+            diff_x = xx[ty0:ty1, tx0:tx1] - cand_x
             d2 = diff_y * diff_y + diff_x * diff_x
 
             cur_d2 = best_d2[ty0:ty1, tx0:tx1]
@@ -483,34 +482,37 @@ def gaussian_smooth_2d(img, sigma):
 def project_face_depth(projected, size):
     """将脸部三角形投影光栅化为 2D 正交 Z-Buffer 深度图 (size, size) float32，用于前脸域检测与背面剔除。"""
     depth = np.full((size, size), -np.inf, dtype=np.float32)
-    s_m1 = float(size - 1)
-    px = projected[:, :, 0] * s_m1
-    py = projected[:, :, 1] * s_m1
-    pz = projected[:, :, 2]
+    if len(projected) == 0:
+        return depth
+    s_m1 = np.float32(size - 1)
+    px = (projected[:, :, 0] * s_m1).astype(np.float32)
+    py = (projected[:, :, 1] * s_m1).astype(np.float32)
+    pz = projected[:, :, 2].astype(np.float32)
 
-    for i in range(len(projected)):
+    denoms = (py[:, 1] - py[:, 2]) * (px[:, 0] - px[:, 2]) + (px[:, 2] - px[:, 1]) * (py[:, 0] - py[:, 2])
+    bx0s = np.maximum(0, np.floor(px.min(axis=1)).astype(np.int32))
+    bx1s = np.minimum(size - 1, np.ceil(px.max(axis=1)).astype(np.int32))
+    by0s = np.maximum(0, np.floor(py.min(axis=1)).astype(np.int32))
+    by1s = np.minimum(size - 1, np.ceil(py.max(axis=1)).astype(np.int32))
+    valid_idx = np.flatnonzero((np.abs(denoms) >= 1e-6) & (bx1s >= bx0s) & (by1s >= by0s))
+
+    coord = np.arange(size, dtype=np.float32)
+    eps = np.float32(-1e-4)
+    for i in valid_idx:
         x0, x1, x2 = px[i, 0], px[i, 1], px[i, 2]
         y0, y1, y2 = py[i, 0], py[i, 1], py[i, 2]
-        denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
-        if abs(denom) < 1e-8:
-            continue
-        bx0 = max(0, int(math.floor(min(x0, x1, x2))))
-        bx1 = min(size - 1, int(math.ceil(max(x0, x1, x2))))
-        by0 = max(0, int(math.floor(min(y0, y1, y2))))
-        by1 = min(size - 1, int(math.ceil(max(y0, y1, y2))))
-        if bx1 < bx0 or by1 < by0:
-            continue
+        bx0, bx1, by0, by1 = int(bx0s[i]), int(bx1s[i]), int(by0s[i]), int(by1s[i])
 
-        gx = np.arange(bx0, bx1 + 1, dtype=np.float64)[None, :]
-        gy = np.arange(by0, by1 + 1, dtype=np.float64)[:, None]
-        inv_d = 1.0 / denom
+        gx = coord[bx0:bx1 + 1][None, :]
+        gy = coord[by0:by1 + 1][:, None]
+        inv_d = np.float32(1.0) / denoms[i]
         w0 = ((y1 - y2) * (gx - x2) + (x2 - x1) * (gy - y2)) * inv_d
         w1 = ((y2 - y0) * (gx - x2) + (x0 - x2) * (gy - y2)) * inv_d
-        w2 = 1.0 - w0 - w1
-        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        w2 = np.float32(1.0) - w0 - w1
+        inside = (w0 >= eps) & (w1 >= eps) & (w2 >= eps)
         if not np.any(inside):
             continue
-        z_interp = (w0 * pz[i, 0] + w1 * pz[i, 1] + w2 * pz[i, 2]).astype(np.float32)
+        z_interp = w0 * pz[i, 0] + w1 * pz[i, 1] + w2 * pz[i, 2]
         sub_d = depth[by0:by1 + 1, bx0:bx1 + 1]
         upd = inside & (z_interp > sub_d)
         if np.any(upd):
@@ -544,18 +546,19 @@ def bake_to_uv(thr_ltr, thr_rtl, uvs, projected, size):
         「UV 外圈比里面更亮 / 左脸夹心暗斑」几何折返伪影！
       - 若 thr_rtl 为 None 则进入纯单通道灰度烘焙（速度翻倍）。"""
     out = np.zeros((size, size, 3), dtype=np.float32)
+    if len(uvs) == 0:
+        return out
     # 深度优先覆盖：若有重叠 UV，更靠前的皮肤（z 更大）优先生效！
     uv_z = np.full((size, size), -np.inf, dtype=np.float32)
-    s_m1 = float(size - 1)
-    ux = uvs[:, :, 0] * s_m1
-    uy = uvs[:, :, 1] * s_m1
+    s_m1 = np.float32(size - 1)
+    ux = (uvs[:, :, 0] * s_m1).astype(np.float32)
+    uy = (uvs[:, :, 1] * s_m1).astype(np.float32)
+    proj32 = projected.astype(np.float32)
 
     # 预计算逐顶点平滑法线（按 3D 位置聚合，再用重心坐标逐像素插值，100% 丝滑零三角面块棱角！）
     e1 = projected[:, 1, :] - projected[:, 0, :]
     e2 = projected[:, 2, :] - projected[:, 0, :]
     fn = np.cross(e1, e2)
-    # 面积加权未归一化面法线，自动兼顾大小三角面平滑度
-    fn_len = np.linalg.norm(fn, axis=1)
     if len(fn) > 0 and float(np.median(fn[:, 2])) < 0.0:
         fn = -fn
     pts_flat = np.round(projected.reshape(-1, 3), 5)
@@ -567,52 +570,58 @@ def bake_to_uv(thr_ltr, thr_rtl, uvs, projected, size):
         np.add.at(v_nrm, inv_v, fn_rep)
         v_len = np.linalg.norm(v_nrm, axis=1, keepdims=True)
         v_nrm = v_nrm / np.maximum(v_len, 1e-8)
-        tri_vnz = v_nrm[inv_v, 2].reshape((-1, 3))
+        tri_vnz = v_nrm[inv_v, 2].reshape((-1, 3)).astype(np.float32)
     else:
-        tri_vnz = np.ones((len(uvs), 3), dtype=np.float64)
+        tri_vnz = np.ones((len(uvs), 3), dtype=np.float32)
 
-    for i in range(len(uvs)):
+    # 向量化预计算包围盒与退化筛选，消除 Python 内循环重复分配与标量开销
+    denoms = (uy[:, 1] - uy[:, 2]) * (ux[:, 0] - ux[:, 2]) + (ux[:, 2] - ux[:, 1]) * (uy[:, 0] - uy[:, 2])
+    bx0s = np.maximum(0, np.floor(ux.min(axis=1)).astype(np.int32))
+    bx1s = np.minimum(size - 1, np.ceil(ux.max(axis=1)).astype(np.int32))
+    by0s = np.maximum(0, np.floor(uy.min(axis=1)).astype(np.int32))
+    by1s = np.minimum(size - 1, np.ceil(uy.max(axis=1)).astype(np.int32))
+    tri_min_nz = tri_vnz.min(axis=1)
+    valid_idx = np.flatnonzero((np.abs(denoms) >= 1e-6) & (bx1s >= bx0s) & (by1s >= by0s))
+
+    coord = np.arange(size, dtype=np.float32)
+    eps = np.float32(-1e-4)
+    z_eps = np.float32(1e-4)
+    one32 = np.float32(1.0)
+
+    for i in valid_idx:
         u0, u1, u2 = ux[i, 0], ux[i, 1], ux[i, 2]
         v0, v1, v2 = uy[i, 0], uy[i, 1], uy[i, 2]
-        denom = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2)
-        if abs(denom) < 1e-8:
-            continue
-        bx0 = max(0, int(math.floor(min(u0, u1, u2))))
-        bx1 = min(size - 1, int(math.ceil(max(u0, u1, u2))))
-        by0 = max(0, int(math.floor(min(v0, v1, v2))))
-        by1 = min(size - 1, int(math.ceil(max(v0, v1, v2))))
-        if bx1 < bx0 or by1 < by0:
-            continue
+        bx0, bx1, by0, by1 = int(bx0s[i]), int(bx1s[i]), int(by0s[i]), int(by1s[i])
 
-        gu = np.arange(bx0, bx1 + 1, dtype=np.float64)[None, :]
-        gv = np.arange(by0, by1 + 1, dtype=np.float64)[:, None]
-        inv_d = 1.0 / denom
+        gu = coord[bx0:bx1 + 1][None, :]
+        gv = coord[by0:by1 + 1][:, None]
+        inv_d = one32 / denoms[i]
         w0 = ((v1 - v2) * (gu - u2) + (u2 - u1) * (gv - v2)) * inv_d
         w1 = ((v2 - v0) * (gu - u2) + (u0 - u2) * (gv - v2)) * inv_d
-        w2 = 1.0 - w0 - w1
-        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        w2 = one32 - w0 - w1
+        inside = (w0 >= eps) & (w1 >= eps) & (w2 >= eps)
         if not np.any(inside):
             continue
 
-        pz = (w0 * projected[i, 0, 2] + w1 * projected[i, 1, 2] + w2 * projected[i, 2, 2]).astype(np.float32)
+        pz = w0 * proj32[i, 0, 2] + w1 * proj32[i, 1, 2] + w2 * proj32[i, 2, 2]
         sub_z = uv_z[by0:by1 + 1, bx0:bx1 + 1]
-        upd = inside & (pz >= sub_z - 1e-4)
+        upd = inside & (pz >= sub_z - z_eps)
         if not np.any(upd):
             continue
 
         w0_u, w1_u, w2_u = w0[upd], w1[upd], w2[upd]
-        px = w0_u * projected[i, 0, 0] + w1_u * projected[i, 1, 0] + w2_u * projected[i, 2, 0]
-        py = w0_u * projected[i, 0, 1] + w1_u * projected[i, 1, 1] + w2_u * projected[i, 2, 1]
+        px = w0_u * proj32[i, 0, 0] + w1_u * proj32[i, 1, 0] + w2_u * proj32[i, 2, 0]
+        py = w0_u * proj32[i, 0, 1] + w1_u * proj32[i, 1, 1] + w2_u * proj32[i, 2, 1]
 
         # 逐像素重心插值平滑法线 Z 分量：侧后脸/耳后/下颌底缘丝滑单调外推，彻底消除折返暗斑与三角棱角！
-        nz_p = w0_u * tri_vnz[i, 0] + w1_u * tri_vnz[i, 1] + w2_u * tri_vnz[i, 2]
-        if float(nz_p.min()) < 0.30:
-            back_t = np.clip((0.30 - nz_p) / 0.55, 0.0, 1.0)
-            back_t = back_t * back_t * (3.0 - 2.0 * back_t)  # C1 smoothstep
-            dist_mid = np.abs(px - 0.5)
-            side_w = np.clip((dist_mid - 0.08) / 0.18, 0.0, 1.0) * back_t
-            target_edge = np.where(px < 0.5, 0.0, 1.0)
-            px = px * (1.0 - side_w) + target_edge * side_w
+        if tri_min_nz[i] < 0.30:
+            nz_p = w0_u * tri_vnz[i, 0] + w1_u * tri_vnz[i, 1] + w2_u * tri_vnz[i, 2]
+            back_t = np.clip((np.float32(0.30) - nz_p) / np.float32(0.55), np.float32(0.0), one32)
+            back_t = back_t * back_t * (np.float32(3.0) - np.float32(2.0) * back_t)  # C1 smoothstep
+            dist_mid = np.abs(px - np.float32(0.5))
+            side_w = np.clip((dist_mid - np.float32(0.08)) / np.float32(0.18), np.float32(0.0), one32) * back_t
+            target_edge = np.where(px < np.float32(0.5), np.float32(0.0), one32)
+            px = px * (one32 - side_w) + target_edge * side_w
 
         val_l = _bilinear_sample(thr_ltr, px, py)
         sub_z[upd] = pz[upd]
@@ -622,7 +631,7 @@ def bake_to_uv(thr_ltr, thr_rtl, uvs, projected, size):
             sub_out[upd, 1] = _bilinear_sample(thr_rtl, px, py)
         else:
             sub_out[upd, 1] = val_l
-        sub_out[upd, 2] = 1.0
+        sub_out[upd, 2] = one32
 
     return out
 

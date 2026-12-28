@@ -868,10 +868,14 @@ class AFSB_OT_apply_sdf_to_face(bpy.types.Operator):
         ident = getattr(scene, "afsb_face_sdf_texture", "NONE")
         rel = resolve_sdf_filename(ident) if ident and ident != "NONE" else ""
         ng = ensure_face_sdf_group(sdf_path=rel or None, sun_obj=sun, head_obj=head)
-        if obj.data.uv_layers.get("SDF_UV") is not None:
-            uv_n = ng.nodes.get("SDF_UVMap") or ng.nodes.get("UV 贴图")
-            if uv_n and uv_n.type == "UVMAP":
+        uv_n = ng.nodes.get("SDF_UVMap") or ng.nodes.get("UV 贴图")
+        if uv_n and uv_n.type == "UVMAP":
+            if bool(getattr(scene, "afsb_lock_custom_uv", False)) and obj.data.uv_layers.active is not None:
+                uv_n.uv_map = obj.data.uv_layers.active.name
+            elif obj.data.uv_layers.get("SDF_UV") is not None:
                 uv_n.uv_map = "SDF_UV"
+            elif obj.data.uv_layers.active is not None:
+                uv_n.uv_map = obj.data.uv_layers.active.name
 
         tint = tuple(getattr(scene, "afsb_shadow_tint", (0.78, 0.66, 0.69))) + (1.0,)
         n_mat = apply_sdf_to_face_slots(obj, polys, ng, shadow_tint=tint)

@@ -63,9 +63,12 @@ _ZH_TRANSLATIONS = {
     ("*", "Subfolder"): "分类子目录",
     ("*", "Render Self-Check (Prevent Eye Overlap)"): "烘焙后渲染自检校位（防顶眼角）",
     ("*", "Self-Check Paused (Using Manual Tweaks)"): "渲染自检已暂停（以手动微调为准）",
+    ("*", "Lock Active UV (Skip Auto SDF_UV)"): "锁定当前 UV（不自动重建 SDF_UV）",
     ("*", "Eye Triangle [Cyan]"): "眼角倒三角 [青]",
     ("*", "Eye Triangle [Cyan] · Vertex Edited"): "眼角倒三角 [青] · 含手捏角点",
     ("*", "Nose Shadow [Orange] / Lip Shadow [Pink]"): "水滴鼻影 [橙] / 下唇阴影 [粉]",
+    ("*", "Nose [Orange]"): "水滴鼻影 [橙]",
+    ("*", "Lip [Pink]"): "下唇阴影 [粉]",
     ("*", "Up/Dn"): "上下",
     ("*", "In/Out"): "内外",
     ("*", "Scale"): "大小",
@@ -161,7 +164,11 @@ _GLOBAL_TOOLTIP_ZH = {
     ("*", "Subfolder"): "分类子目录",
     ("*", "Resolution"): "分辨率",
     ("*", "Render Self-Check (Prevent Eye Overlap)"): "烘焙后渲染自检校位（防顶眼角）",
+    ("*", "Lock Active UV (Skip Auto SDF_UV)"): "锁定当前 UV（不自动重建 SDF_UV）",
     ("*", "Language"): "语言",
+    ("*", "Enable Eye Triangle"): "启用眼角倒三角",
+    ("*", "Enable Nose Shadow"): "启用水滴鼻影",
+    ("*", "Enable Lip Shadow"): "启用下唇阴影",
     ("*", "Eye Triangle Vertical Offset"): "眼角倒三角上下偏移",
     ("*", "Eye Triangle Horizontal Offset"): "眼角倒三角内外偏移",
     ("*", "Eye Triangle Scale"): "眼角倒三角缩放",
@@ -188,22 +195,30 @@ _GLOBAL_TOOLTIP_ZH = {
         "可选自定义子文件夹名（留空则直接保存在贴图根目录；填写后自动创建对应子目录归档）",
     ("*", "After Pass 1 baking, silently render a 256px ortho check image (~0.5s) to detect eye-corner overlap and auto-refine if needed"):
         "首遍烘焙后静默渲染 256px 正脸自检图（约 0.5 秒），自动拦截梯度异常并在倒三角顶眼角时自动校位重烘",
+    ("*", "Bake strictly using the mesh's currently active UV layer without auto-creating or overwriting SDF_UV (ideal for hand-edited UVs or game engine workflows)"):
+        "严格使用网格当前激活的 UV 层直接烘焙，不自动创建或覆盖 SDF_UV（适合手动精修 UV 或导入 UE/Unity 引擎的工作流）",
     ("*", "Percent of face height. Positive moves up toward eye, negative moves down"):
         "眼角倒三角上下偏移（占脸部高度百分比：正数上移靠近眼眶，负数下移）",
     ("*", "Percent of face width. Positive moves inward toward nose, negative moves outward (mirrored)"):
         "眼角倒三角内外偏移（占脸部宽度百分比：正数向鼻梁内收，负数向外扩散，左右自动镜像）",
-    ("*", "Uniform scale around triangle centroid (100% = auto default)"):
-        "眼角倒三角围绕重心的整体缩放倍率（100% 为自动默认大小）",
+    ("*", "Uniform scale around triangle centroid (100% = auto default, range 20%~180%)"):
+        "眼角倒三角围绕重心的整体缩放倍率（100% 为自动默认大小，支持 20%~180%）",
     ("*", "JSON storing custom viewport-edited offsets for the 3 eye triangle vertices"):
         "存储 3D 视口手捏模式下倒三角 3 个角点的自定义偏移数据",
     ("*", "Percent of face height for nose teardrop shadow vertical shift"):
         "水滴鼻影的上下偏移（占脸部高度百分比）",
-    ("*", "Overall scale for nose teardrop shadow (100% = auto default)"):
-        "水滴鼻影的整体大小缩放倍率（100% 为自动默认大小）",
+    ("*", "Overall scale for nose teardrop shadow (100% = auto default, range 20%~180%)"):
+        "水滴鼻影的整体大小缩放倍率（100% 为自动默认大小，支持 20%~180%）",
     ("*", "Percent of face height for lower-lip shadow vertical shift"):
         "下唇阴影的上下偏移（占脸部高度百分比）",
-    ("*", "Horizontal width scale for lower-lip crescent shadow (100% = auto default)"):
-        "下唇月牙阴影的横向宽窄缩放倍率（100% 为自动默认宽度）",
+    ("*", "Horizontal width scale for lower-lip crescent shadow (100% = auto default, range 20%~180%)"):
+        "下唇月牙阴影的横向宽窄缩放倍率（100% 为自动默认宽度，支持 20%~180%）",
+    ("*", "Toggle the under-eye Rembrandt light triangle on or off (uncheck or press X in Viewport Edit to remove it)"):
+        "开关脸颊眼角倒三角（伦勃朗光）；取消勾选或在视口拖调模式按 X 键即可移除",
+    ("*", "Toggle the teardrop nose shadow on or off (uncheck or press X in Viewport Edit to remove it)"):
+        "开关水滴鼻影；取消勾选或在视口拖调模式按 X 键即可移除",
+    ("*", "Toggle the lower-lip shadow on or off (uncheck or press X in Viewport Edit to remove it)"):
+        "开关下唇阴影；取消勾选或在视口拖调模式按 X 键即可移除",
     ("*", "Automatic backup of previous SDF fine-tuning parameters before reset or bake"):
         "重置或烘焙前自动保存的上一组微调参数备份，用于一键恢复",
     ("*", "Follow Blender language"): "自动跟随 Blender 界面语言",

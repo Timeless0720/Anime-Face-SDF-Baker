@@ -77,16 +77,6 @@ def _get_bake_res_items(self, context):
     return _BAKE_RES_CACHE
 
 _active_job = None
-# thumb cache initialized above
-__unused_info = {
-    "out_png": "",
-    "rel_png": "",
-    "res": 2048,
-    "dt": 0.0,
-    "is_preview": False,
-    "check_text": "",
-    "icon_id": 0,
-}
 
 
 def _get_roots():
@@ -435,15 +425,43 @@ def auto_bind_head_and_sun(context, target_obj=None, create_sun_if_missing=True,
     if head_empty is None:
         head_empty = bpy.data.objects.new("SDF_HeadRef", None)
         scene.collection.objects.link(head_empty)
-        head_empty.empty_display_type = "CIRCLE"
-        head_empty.empty_display_size = 0.13
-        head_empty.show_axis = True
+        head_empty.empty_display_type = "SPHERE"
+        head_empty.empty_display_size = 0.11
+        head_empty.show_axis = False
         head_empty.hide_render = True
         head_empty.show_in_front = True
-    elif head_empty.name in ("SDF_HeadRef", "SDF_头部参考") and head_empty.empty_display_type == "ARROWS":
-        head_empty.empty_display_type = "CIRCLE"
-        head_empty.empty_display_size = 0.13
-        head_empty.show_axis = True
+    elif head_empty.name in ("SDF_HeadRef", "SDF_头部参考") and head_empty.empty_display_type in ("ARROWS", "CIRCLE"):
+        head_empty.empty_display_type = "SPHERE"
+        head_empty.empty_display_size = 0.11
+        head_empty.show_axis = False
+
+    # 计算真实脸部 3D 包围盒中心与自适应球体半径（通吃有骨架/无骨架、独立头模/全身模型、任意缩放比例！）
+    face_center = None
+    face_rad = None
+    f_obj = mesh_obj
+    f_polys = detected_polys
+    if f_obj is None or not f_polys:
+        try:
+            _fo, _fp, _ = resolve_target_face_mesh_and_polys(context)
+            if _fo is not None and _fp and (f_obj is None or _fo == f_obj):
+                f_obj, f_polys = _fo, _fp
+        except Exception:
+            pass
+    if f_obj is not None and f_polys:
+        try:
+            mw_f = f_obj.matrix_world
+            f_vs = {vi for pi in f_polys for vi in f_obj.data.polygons[pi].vertices}
+            if f_vs:
+                w_pts = [mw_f @ f_obj.data.vertices[vi].co for vi in f_vs]
+                xs = [p.x for p in w_pts]; ys = [p.y for p in w_pts]; zs = [p.z for p in w_pts]
+                face_center = Vector((0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys)), 0.5 * (min(zs) + max(zs))))
+                face_span = max(max(xs) - min(xs), max(zs) - min(zs))
+                if face_span > 1e-4:
+                    face_rad = float(face_span * 0.55)
+        except Exception:
+            pass
+    if face_rad is not None and head_empty.name in ("SDF_HeadRef", "SDF_头部参考"):
+        head_empty.empty_display_size = face_rad
 
     bind_desc = ""
     if arm is not None and head_bone:
@@ -453,7 +471,7 @@ def auto_bind_head_and_sun(context, target_obj=None, create_sun_if_missing=True,
                 head_empty.constraints.remove(con)
         pb = arm.pose.bones[head_bone]
         bone_world = arm.matrix_world @ pb.matrix
-        head_pos = bone_world.translation.copy()
+        head_pos = face_center.copy() if face_center is not None else bone_world.translation.copy()
 
         head_empty.matrix_world = Matrix.Translation(head_pos) @ rot_z
         context.view_layer.update()
@@ -466,16 +484,20 @@ def auto_bind_head_and_sun(context, target_obj=None, create_sun_if_missing=True,
         context.view_layer.update()
         bind_desc = f"bone '{arm.name} / {head_bone}'"
     elif mesh_obj is not None:
-        # Mesh without armature: place empty at upper head center and parent to mesh
+        # Mesh without armature: align empty cleanly to detected face center (works for both head-only and full-body meshes!)
         for con in list(head_empty.constraints):
             if con.type == "CHILD_OF" or con.name.startswith(("SDF_HeadBone", "SDF_绑头骨")):
                 head_empty.constraints.remove(con)
-        bb = [mesh_obj.matrix_world @ Vector(c) for c in mesh_obj.bound_box]
-        cx = 0.5 * (min(v.x for v in bb) + max(v.x for v in bb))
-        cy = 0.5 * (min(v.y for v in bb) + max(v.y for v in bb))
-        z_top = max(v.z for v in bb)
-        z_bot = min(v.z for v in bb)
-        head_pos = Vector((cx, cy, z_bot + (z_top - z_bot) * 0.85))
+        if face_center is not None:
+            head_pos = face_center.copy()
+        else:
+            bb = [mesh_obj.matrix_world @ Vector(c) for c in mesh_obj.bound_box]
+            cx = 0.5 * (min(v.x for v in bb) + max(v.x for v in bb))
+            cy = 0.5 * (min(v.y for v in bb) + max(v.y for v in bb))
+            z_top = max(v.z for v in bb)
+            z_bot = min(v.z for v in bb)
+            z_ratio = 0.50 if (z_top - z_bot) < 0.65 else 0.88
+            head_pos = Vector((cx, cy, z_bot + (z_top - z_bot) * z_ratio))
         head_empty.parent = mesh_obj
         head_empty.matrix_parent_inverse = mesh_obj.matrix_world.inverted_safe()
         head_empty.matrix_world = Matrix.Translation(head_pos) @ rot_z
@@ -995,8 +1017,9 @@ def bake_character_sdf_sync(context, char_name="", category="", resolution=2048,
     fmt = str(output_mode or getattr(sc, "afsb_bake_format", "DUAL")).upper()
     tw = dict(tweaks) if tweaks is not None else _read_scene_tweaks(sc)
     do_check = (bool(getattr(sc, "afsb_bake_auto_check", True)) if auto_render_check is None else bool(auto_render_check)) and (not _has_active_tweaks(tw))
+    lock_uv = bool(getattr(sc, "afsb_lock_custom_uv", False))
 
-    face, uvs, uv_name, auto_sdf_uv = extract_face_data_safe(obj, polys, output_mode=fmt)
+    face, uvs, uv_name, auto_sdf_uv = extract_face_data_safe(obj, polys, output_mode=fmt, lock_custom_uv=lock_uv)
     proj, meta = build_sdf_project_auto(face, os.path.splitext(out_png)[0], resolution=int(resolution), obj=obj, tweaks=tw)
     _run_bake_core(proj, face.projected, uvs, out_png, out_json, output_mode=fmt)
 
@@ -1183,7 +1206,8 @@ class AFSB_OT_quick_preview_bake_sdf(bpy.types.Operator):
             out_png = os.path.join(tmp_root, f"_preview_{stem}.png")
             out_json = os.path.join(tmp_root, f"_preview_{stem}.sdfproject.json")
 
-            face, uvs, uv_name, auto_sdf_uv = extract_face_data_safe(obj, polys, output_mode=fmt)
+            lock_uv = bool(getattr(scene, "afsb_lock_custom_uv", False))
+            face, uvs, uv_name, auto_sdf_uv = extract_face_data_safe(obj, polys, output_mode=fmt, lock_custom_uv=lock_uv)
             proj, meta = build_sdf_project_auto(face, os.path.splitext(out_png)[0], resolution=512, obj=obj, tweaks=tw)
         except Exception as e:
             self.report({"ERROR"}, f"Preview pre-check failed: {e}")
@@ -1281,7 +1305,8 @@ class AFSB_OT_auto_bake_face_sdf(bpy.types.Operator):
                 out_json = os.path.join(json_root, stem + ".sdfproject.json")
                 rel_png = f"{stem}.png"
 
-            face, uvs, uv_name, auto_sdf_uv = extract_face_data_safe(obj, polys, output_mode=fmt)
+            lock_uv = bool(getattr(scene, "afsb_lock_custom_uv", False))
+            face, uvs, uv_name, auto_sdf_uv = extract_face_data_safe(obj, polys, output_mode=fmt, lock_custom_uv=lock_uv)
             proj, meta = build_sdf_project_auto(face, os.path.splitext(out_png)[0], resolution=res, obj=obj, tweaks=tw)
         except Exception as e:
             self.report({"ERROR"}, f"Bake pre-check failed: {e}")
@@ -1388,9 +1413,16 @@ def register_bake_props():
         default=True,
         description="After Pass 1 baking, silently render a 256px ortho check image (~0.5s) to detect eye-corner overlap and auto-refine if needed",
     )
+    bpy.types.Scene.afsb_lock_custom_uv = bpy.props.BoolProperty(
+        name="Lock Active UV (Skip Auto SDF_UV)",
+        default=False,
+        description="Bake strictly using the mesh's currently active UV layer without auto-creating or overwriting SDF_UV (ideal for hand-edited UVs or game engine workflows)",
+    )
     def _on_scene_ui_lang_update(self, context):
         from . import translations
         translations.sync_global_translations()
+        _modal_state["status_msg"] = ""
+        _tag_all_view3d_redraw()
 
     bpy.types.Scene.afsb_ui_lang = bpy.props.EnumProperty(
         name="Language",
@@ -1415,6 +1447,24 @@ def register_bake_props():
         default=False,
         description="Legacy compatibility flag",
     )
+    bpy.types.Scene.afsb_enable_tri = bpy.props.BoolProperty(
+        name="Enable Eye Triangle",
+        default=True,
+        update=_on_tweak_prop_updated,
+        description="Toggle the under-eye Rembrandt light triangle on or off (uncheck or press X in Viewport Edit to remove it)",
+    )
+    bpy.types.Scene.afsb_enable_nose = bpy.props.BoolProperty(
+        name="Enable Nose Shadow",
+        default=True,
+        update=_on_tweak_prop_updated,
+        description="Toggle the teardrop nose shadow on or off (uncheck or press X in Viewport Edit to remove it)",
+    )
+    bpy.types.Scene.afsb_enable_mouth = bpy.props.BoolProperty(
+        name="Enable Lip Shadow",
+        default=True,
+        update=_on_tweak_prop_updated,
+        description="Toggle the lower-lip shadow on or off (uncheck or press X in Viewport Edit to remove it)",
+    )
     bpy.types.Scene.afsb_tweak_tri_dy = bpy.props.FloatProperty(
         name="Eye Triangle Vertical Offset",
         default=0.0, min=-8.0, max=8.0, step=10, precision=1, subtype="PERCENTAGE",
@@ -1429,9 +1479,9 @@ def register_bake_props():
     )
     bpy.types.Scene.afsb_tweak_tri_scale = bpy.props.FloatProperty(
         name="Eye Triangle Scale",
-        default=100.0, min=60.0, max=150.0, step=100, precision=0, subtype="PERCENTAGE",
+        default=100.0, min=20.0, max=180.0, step=100, precision=0, subtype="PERCENTAGE",
         update=_on_tweak_prop_updated,
-        description="Uniform scale around triangle centroid (100% = auto default)",
+        description="Uniform scale around triangle centroid (100% = auto default, range 20%~180%)",
     )
     bpy.types.Scene.afsb_tweak_tri_v_json = bpy.props.StringProperty(
         name="Eye Triangle Custom Vertex Offsets",
@@ -1447,9 +1497,9 @@ def register_bake_props():
     )
     bpy.types.Scene.afsb_tweak_nose_scale = bpy.props.FloatProperty(
         name="Nose Shadow Scale",
-        default=100.0, min=60.0, max=150.0, step=100, precision=0, subtype="PERCENTAGE",
+        default=100.0, min=20.0, max=180.0, step=100, precision=0, subtype="PERCENTAGE",
         update=_on_tweak_prop_updated,
-        description="Overall scale for nose teardrop shadow (100% = auto default)",
+        description="Overall scale for nose teardrop shadow (100% = auto default, range 20%~180%)",
     )
     bpy.types.Scene.afsb_tweak_mouth_dy = bpy.props.FloatProperty(
         name="Lip Shadow Vertical Offset",
@@ -1459,9 +1509,9 @@ def register_bake_props():
     )
     bpy.types.Scene.afsb_tweak_mouth_scale = bpy.props.FloatProperty(
         name="Lip Shadow Width Scale",
-        default=100.0, min=60.0, max=150.0, step=100, precision=0, subtype="PERCENTAGE",
+        default=100.0, min=20.0, max=180.0, step=100, precision=0, subtype="PERCENTAGE",
         update=_on_tweak_prop_updated,
-        description="Horizontal width scale for lower-lip crescent shadow (100% = auto default)",
+        description="Horizontal width scale for lower-lip crescent shadow (100% = auto default, range 20%~180%)",
     )
     bpy.types.Scene.afsb_saved_tweaks_json = bpy.props.StringProperty(
         name="Saved SDF Tweaks Backup",
@@ -1477,8 +1527,9 @@ def unregister_bake_props():
         bpy.app.handlers.load_pre.remove(_on_load_pre_clear_preview)
     for attr in (
         "afsb_bake_name", "afsb_bake_format", "afsb_bake_category", "afsb_bake_resolution",
-        "afsb_bake_auto_check", "afsb_ui_lang", "afsb_ui_fold_bind", "afsb_ui_fold_adv",
-        "afsb_bake_show_tweak", "afsb_tweak_tri_dy", "afsb_tweak_tri_dx",
+        "afsb_bake_auto_check", "afsb_lock_custom_uv", "afsb_ui_lang", "afsb_ui_fold_bind", "afsb_ui_fold_adv",
+        "afsb_bake_show_tweak", "afsb_enable_tri", "afsb_enable_nose", "afsb_enable_mouth",
+        "afsb_tweak_tri_dy", "afsb_tweak_tri_dx",
         "afsb_tweak_tri_scale", "afsb_tweak_tri_v_json", "afsb_tweak_nose_dy", "afsb_tweak_nose_scale",
         "afsb_tweak_mouth_dy", "afsb_tweak_mouth_scale", "afsb_saved_tweaks_json",
     ):

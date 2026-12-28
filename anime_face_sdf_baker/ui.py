@@ -153,28 +153,48 @@ def draw_face_sdf_panel(layout, context):
             text=tr("Render Self-Check (Prevent Eye Overlap)") if not has_tw else tr("Self-Check Paused (Using Manual Tweaks)"),
             translate=False,
         )
+        abox.prop(
+            scene, "afsb_lock_custom_uv",
+            text=tr("Lock Active UV (Skip Auto SDF_UV)"),
+            icon="LOCKED" if getattr(scene, "afsb_lock_custom_uv", False) else "UNLOCKED",
+            translate=False,
+        )
+
+        en_tri = bool(getattr(scene, "afsb_enable_tri", True))
+        en_nose = bool(getattr(scene, "afsb_enable_nose", True))
+        en_mouth = bool(getattr(scene, "afsb_enable_mouth", True))
 
         v_off = _parse_tri_v_offsets(tw.get("tri_v_offsets"))
         has_ve = any(abs(p[0]) > 1e-4 or abs(p[1]) > 1e-4 for p in v_off)
         c_tri = abox.column(align=True)
-        c_tri.label(
+        h_tri = c_tri.row(align=True)
+        h_tri.prop(
+            scene, "afsb_enable_tri",
             text=tr("Eye Triangle [Cyan] · Vertex Edited") if has_ve else tr("Eye Triangle [Cyan]"),
-            icon="OUTLINER_OB_LIGHT",
+            icon="HIDE_OFF" if en_tri else "HIDE_ON",
             translate=False,
         )
-        r_t1 = c_tri.row(align=True)
+        tri_sub = c_tri.column(align=True)
+        tri_sub.enabled = en_tri
+        r_t1 = tri_sub.row(align=True)
         r_t1.prop(scene, "afsb_tweak_tri_dy", text=tr("Up/Dn"), slider=False, translate=False)
         r_t1.prop(scene, "afsb_tweak_tri_dx", text=tr("In/Out"), slider=False, translate=False)
-        c_tri.prop(scene, "afsb_tweak_tri_scale", text=tr("Scale"), slider=False, translate=False)
+        tri_sub.prop(scene, "afsb_tweak_tri_scale", text=tr("Scale"), slider=False, translate=False)
 
-        c_nm = abox.column(align=True)
-        c_nm.label(text=tr("Nose Shadow [Orange] / Lip Shadow [Pink]"), icon="MOD_SMOOTH", translate=False)
-        r_n = c_nm.row(align=True)
-        r_n.prop(scene, "afsb_tweak_nose_dy", text=tr("Nose Y"), slider=False, translate=False)
-        r_n.prop(scene, "afsb_tweak_nose_scale", text=tr("Nose Sz"), slider=False, translate=False)
-        r_m = c_nm.row(align=True)
-        r_m.prop(scene, "afsb_tweak_mouth_dy", text=tr("Lip Y"), slider=False, translate=False)
-        r_m.prop(scene, "afsb_tweak_mouth_scale", text=tr("Lip W"), slider=False, translate=False)
+        nm_split = abox.split(factor=0.5, align=True)
+        col_n = nm_split.column(align=True)
+        col_n.prop(scene, "afsb_enable_nose", text=tr("Nose [Orange]"), icon="HIDE_OFF" if en_nose else "HIDE_ON", translate=False)
+        sub_n = col_n.column(align=True)
+        sub_n.enabled = en_nose
+        sub_n.prop(scene, "afsb_tweak_nose_dy", text=tr("Nose Y"), slider=False, translate=False)
+        sub_n.prop(scene, "afsb_tweak_nose_scale", text=tr("Nose Sz"), slider=False, translate=False)
+
+        col_m = nm_split.column(align=True)
+        col_m.prop(scene, "afsb_enable_mouth", text=tr("Lip [Pink]"), icon="HIDE_OFF" if en_mouth else "HIDE_ON", translate=False)
+        sub_m = col_m.column(align=True)
+        sub_m.enabled = en_mouth
+        sub_m.prop(scene, "afsb_tweak_mouth_dy", text=tr("Lip Y"), slider=False, translate=False)
+        sub_m.prop(scene, "afsb_tweak_mouth_scale", text=tr("Lip W"), slider=False, translate=False)
 
         act_adv = abox.row(align=True)
         act_adv.operator("afsb.quick_preview_bake_sdf", text=tr("512px Quick Preview"), icon="PLAY", translate=False)

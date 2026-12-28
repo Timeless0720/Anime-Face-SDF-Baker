@@ -57,18 +57,6 @@ FACE_EXCLUDE_KW = (
     "face+", "顔+", "颜+", "顏+", "脸+", "臉+", "顔1+", "颜1+", "表情", "alpha", "透明", "transparent",
 )
 
-BAKE_FORMAT_ITEMS = [
-    ("DUAL", "双通道彩色 (须搭本插件节点)", "16-bit R/G/B 双通道（免改原UV通吃大合图；注意：不可直接单独塞进普通单通道着色器，必须搭配本插件「三渲二面部」节点组使用）"),
-    ("GRAYSCALE", "通用灰度 (可单独通用)", "16-bit 黑底左暗右亮标准单通道灰度图（可直接单独导出给任意外部三渲二着色器 / Unity / UE / VRChat 使用）"),
-]
-
-BAKE_RES_ITEMS = [
-    ("2048", "2048 高清 (16-bit)", "2048×2048 16-bit 线性无损精度"),
-    ("1024", "1024 快速 (16-bit)", "1024×1024 16-bit 轻量高速版"),
-]
-
-_active_job = None  # {"proc": Popen, "job_dir": str, "out_png": str, ...}
-
 
 def _is_face_mat_name(name):
     low = name.lower()
@@ -539,7 +527,7 @@ def _build_non_overlapping_sdf_uv_layer(obj, sel_polys, face):
     ly_span = max(ly_max - ly_min, 1e-5)
     lz_span = max(lz_max - lz_min, 1e-5)
 
-    # 按局部正交深度 lz 与朝前法线分量 nf 切分前脸 vs 后脑勺/背向内腔（完全与世界坐标轴解耦）
+    # 按局部正交深度 lz 与朝前法线分量 nf 切分前脸 vs 后脑勺/背向内腔（避免大角度内凹折返面在柱面投影里自重叠拉丝）
     lz_back_cut = lz_max - lz_span * 0.52
     front_polys = []
     back_polys = []
@@ -549,7 +537,7 @@ def _build_non_overlapping_sdf_uv_layer(obj, sel_polys, face):
         nw = np.asarray((rot_m @ poly.normal).normalized(), dtype=np.float64)
         clz = float(np.dot(cw - center_w, fwd_v))
         nf = float(np.dot(nw, fwd_v))
-        if (clz < lz_back_cut and nf < -0.15) or (nf < -0.25):
+        if (clz < lz_back_cut and nf < -0.15) or (nf < -0.60):
             back_polys.append(pi)
         else:
             front_polys.append(pi)
@@ -631,12 +619,16 @@ def _detect_offcenter_uv_for_grayscale(face, uvs):
     return False
 
 
-def extract_face_data_safe(obj, sel_polys, output_mode="DUAL", read_only=False):
+def extract_face_data_safe(obj, sel_polys, output_mode="DUAL", read_only=False, lock_custom_uv=False):
     """在静置姿态下用纯 NumPy 内置引擎提取面部 3D 投影与 UV（自动关修改器恢复，自动处理 UDIM/重叠UV/大合图偏心UV）。
     read_only=True 时（如视口拖调预览）绝不修改网格上的 SDF_UV 层，避免已有阴影跳变。
+    lock_custom_uv=True 时，100% 尊重物体当前激活 UV 层，跳过重叠/偏心检测，绝不覆盖重建 SDF_UV。
     返回 (face, uvs, used_uv_layer_name, auto_created_sdf_uv)。"""
     eng = _get_sdf_engine()
-    uv_l = obj.data.uv_layers.get("UVMap") or obj.data.uv_layers.active
+    if lock_custom_uv:
+        uv_l = obj.data.uv_layers.active or (obj.data.uv_layers[0] if len(obj.data.uv_layers) > 0 else None)
+    else:
+        uv_l = obj.data.uv_layers.get("UVMap") or obj.data.uv_layers.active
     if uv_l is None:
         raise RuntimeError(tr(f"Object '{obj.name}' has no UV layer", f"物体「{obj.name}」没有 UV 层"))
     uv_name = uv_l.name
@@ -655,7 +647,7 @@ def extract_face_data_safe(obj, sel_polys, output_mode="DUAL", read_only=False):
                 mo.show_viewport = False
         bpy.context.view_layer.update()
         face = eng.extract_face_geometry(obj, uv_name, sel_polys)
-        if not read_only:
+        if (not read_only) and (not lock_custom_uv):
             need_sdf_uv = _detect_overlapping_mirror_uv(face, face.uvs)
             # 通用灰度单通道模式依赖 U=1-U 镜像，若原 UV 偏心（大合图角落等），同样无损建居中对称 SDF_UV
             if (not need_sdf_uv) and (str(output_mode).upper() == "GRAYSCALE"):
@@ -1148,10 +1140,13 @@ def _parse_tri_v_offsets(raw):
 
 
 def _read_scene_tweaks(scene):
-    """读取用户可选的五官阴影微调与手捏角点参数（UI 以直观百分比显示，内部统一换算为归一化偏移与倍率）。"""
+    """读取用户可选的五官阴影微调、独立开关与手捏角点参数（UI 以直观百分比显示，内部统一换算为归一化偏移与倍率）。"""
     if scene is None:
         return {}
     return {
+        "tri_enabled": bool(getattr(scene, "afsb_enable_tri", True)),
+        "nose_enabled": bool(getattr(scene, "afsb_enable_nose", True)),
+        "mouth_enabled": bool(getattr(scene, "afsb_enable_mouth", True)),
         "tri_dy": float(getattr(scene, "afsb_tweak_tri_dy", 0.0)) / 100.0,
         "tri_dx": float(getattr(scene, "afsb_tweak_tri_dx", 0.0)) / 100.0,
         "tri_scale": float(getattr(scene, "afsb_tweak_tri_scale", 100.0)) / 100.0,
@@ -1170,6 +1165,9 @@ def _has_active_tweaks(tw):
     has_v = any(abs(p[0]) > 1e-4 or abs(p[1]) > 1e-4 for p in v_off)
     return (
         has_v
+        or (not bool(tw.get("tri_enabled", True)))
+        or (not bool(tw.get("nose_enabled", True)))
+        or (not bool(tw.get("mouth_enabled", True)))
         or abs(tw.get("tri_dy", 0.0)) > 1e-4
         or abs(tw.get("tri_dx", 0.0)) > 1e-4
         or abs(tw.get("tri_scale", 1.0) - 1.0) > 1e-3
@@ -1185,14 +1183,17 @@ def build_sdf_project_auto(face, out_base, resolution=2048, obj=None, tweaks=Non
     100% 纯内置 NumPy 引擎驱动，零外部插件依赖。"""
     eng = _get_sdf_engine()
     tw = tweaks or {}
+    en_tri = bool(tw.get("tri_enabled", True))
+    en_nose = bool(tw.get("nose_enabled", True))
+    en_mouth = bool(tw.get("mouth_enabled", True))
     tw_tri_dy = float(tw.get("tri_dy", 0.0))
     tw_tri_dx = float(tw.get("tri_dx", 0.0))
-    tw_tri_scale = float(np.clip(tw.get("tri_scale", 1.0), 0.55, 1.60))
+    tw_tri_scale = float(np.clip(tw.get("tri_scale", 1.0), 0.20, 1.80))
     tw_tri_v = _parse_tri_v_offsets(tw.get("tri_v_offsets"))
     tw_nose_dy = float(tw.get("nose_dy", 0.0))
-    tw_nose_scale = float(np.clip(tw.get("nose_scale", 1.0), 0.55, 1.60))
+    tw_nose_scale = float(np.clip(tw.get("nose_scale", 1.0), 0.20, 1.80))
     tw_mouth_dy = float(tw.get("mouth_dy", 0.0))
-    tw_mouth_scale = float(np.clip(tw.get("mouth_scale", 1.0), 0.55, 1.60))
+    tw_mouth_scale = float(np.clip(tw.get("mouth_scale", 1.0), 0.20, 1.80))
 
     pts = face.projected.reshape(-1, 3)
     front_pts = pts[pts[:, 2] > -0.02]
@@ -1433,7 +1434,17 @@ def build_sdf_project_auto(face, out_base, resolution=2048, obj=None, tweaks=Non
     for prog, xs, extras in KF_SPECS:
         main = {"id": eng.uid(), "name": "Main boundary", "closed": False, "operation": "ADD", "enabled": True,
                 "points": [mp(x, y) for x, y in zip(xs, Y_LEVELS)]}
-        ltr_frames.append({"id": eng.uid(), "progress": float(prog), "contours": [main] + extras})
+        filtered = []
+        for ex in extras:
+            nm = ex.get("name", "")
+            if nm == "Under-Eye Triangle" and not en_tri:
+                continue
+            if nm in ("Nose Shadow", "Nose Highlight") and not en_nose:
+                continue
+            if nm == "Under-Lip Shadow" and not en_mouth:
+                continue
+            filtered.append(ex)
+        ltr_frames.append({"id": eng.uid(), "progress": float(prog), "contours": [main] + filtered})
 
     proj = eng.build_project_dict(
         face.reference, face.alignment, ltr_frames,
